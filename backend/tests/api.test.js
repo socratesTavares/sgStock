@@ -4,15 +4,36 @@ const { app, pool } = require('../server');
 describe('Suíte de Testes Automatizados - sgStock MoRENet / MCTD', () => {
     let tokenAdmin;
     let tokenTecnico;
+    let instituicaoTeste;
+    let senhaTecnicoAtual = `Teste-${Date.now()}-inicial!`;
+    let estadoOriginalAdmin;
     const testTimestamp = Date.now();
-    const testAdminEmail = 'admin@sgstock.com';
-    const testAdminSenha = process.env.ADMIN_INITIAL_PASSWORD || 'admin123';
+    const testAdminEmail = 'socrates.tavares@morenet.ac.mz';
+    const testAdminSenha = process.env.TEST_ADMIN_PASSWORD || process.env.ADMIN_INITIAL_PASSWORD;
     const testTecnicoEmail = `tecnico_${testTimestamp}@morenet.ac.mz`;
     const testEquipamentoId = `test-eq-${testTimestamp}`;
     const testPartNumber = `TEST-PN-${testTimestamp}`;
     const testAcquisitionEquipamentoId = `test-acq-${testTimestamp}`;
 
     beforeAll(async () => {
+        if (typeof testAdminSenha !== 'string') {
+            throw new Error('Defina TEST_ADMIN_PASSWORD ou ADMIN_INITIAL_PASSWORD para executar os testes de API.');
+        }
+        const adminOriginal = await pool.query(
+            `SELECT senha, COALESCE(must_change_password, FALSE) AS must_change_password
+             FROM public.usuarios WHERE LOWER(email) = $1`,
+            [testAdminEmail]
+        );
+        estadoOriginalAdmin = adminOriginal.rows[0] || null;
+        const instituicaoRes = await pool.query(
+            `SELECT id, nome FROM public.instituicoes
+             WHERE id = 'inst-morenet-noc' OR LOWER(sigla) = 'morenet noc'
+             ORDER BY CASE WHEN id = 'inst-morenet-noc' THEN 0 ELSE 1 END
+             LIMIT 1`
+        );
+        instituicaoTeste = instituicaoRes.rows[0];
+        expect(instituicaoTeste).toBeDefined();
+
         // 1. Obter token de Administrador
         const loginAdminRes = await request(app)
             .post('/api/login')
@@ -20,6 +41,17 @@ describe('Suíte de Testes Automatizados - sgStock MoRENet / MCTD', () => {
         
         expect(loginAdminRes.status).toBe(200);
         tokenAdmin = loginAdminRes.body.token;
+        if (loginAdminRes.body.usuario.must_change_password) {
+            const alteracaoInicial = await request(app)
+                .put('/api/perfil/password')
+                .set('Authorization', `Bearer ${tokenAdmin}`)
+                .send({
+                    senhaAtual: testAdminSenha,
+                    novaSenha: `${testAdminSenha}-suite`
+                });
+            expect(alteracaoInicial.status).toBe(200);
+            tokenAdmin = alteracaoInicial.body.token;
+        }
 
         // 2. Criar utilizador Técnico com instituição vinculada para testes RBAC
         const regTecnicoRes = await request(app)
@@ -28,9 +60,10 @@ describe('Suíte de Testes Automatizados - sgStock MoRENet / MCTD', () => {
             .send({
                 nome: 'Técnico de Teste Nampula',
                 email: testTecnicoEmail,
-                senha: 'password123',
+                senha: senhaTecnicoAtual,
                 perfil: 'tecnico',
-                instituicaoNome: 'MoRENet Nampula PoP'
+                instituicaoId: instituicaoTeste.id,
+                instituicaoNome: instituicaoTeste.nome
             });
 
         expect([201, 400]).toContain(regTecnicoRes.status);
@@ -38,12 +71,24 @@ describe('Suíte de Testes Automatizados - sgStock MoRENet / MCTD', () => {
         // 3. Login como Técnico
         const loginTecnicoRes = await request(app)
             .post('/api/login')
-            .send({ email: testTecnicoEmail, senha: 'password123' });
+            .send({ email: testTecnicoEmail, senha: senhaTecnicoAtual });
 
         expect(loginTecnicoRes.status).toBe(200);
         tokenTecnico = loginTecnicoRes.body.token;
+        if (loginTecnicoRes.body.usuario.must_change_password) {
+            const alteracaoInicial = await request(app)
+                .put('/api/perfil/password')
+                .set('Authorization', `Bearer ${tokenTecnico}`)
+                .send({
+                    senhaAtual: senhaTecnicoAtual,
+                    novaSenha: `${senhaTecnicoAtual}-nova`
+                });
+            expect(alteracaoInicial.status).toBe(200);
+            tokenTecnico = alteracaoInicial.body.token;
+            senhaTecnicoAtual = `${senhaTecnicoAtual}-nova`;
+        }
         expect(loginTecnicoRes.body.usuario.perfil).toBe('tecnico');
-        expect(loginTecnicoRes.body.usuario.instituicao_nome).toBe('MoRENet Nampula PoP');
+        expect(loginTecnicoRes.body.usuario.instituicao_nome).toBe(instituicaoTeste.nome);
     });
 
     afterAll(async () => {
@@ -86,6 +131,12 @@ describe('Suíte de Testes Automatizados - sgStock MoRENet / MCTD', () => {
         } catch (e) {
             console.error('Erro na limpeza pós-teste:', e);
         } finally {
+            if (estadoOriginalAdmin?.must_change_password) {
+                await pool.query(
+                    'UPDATE public.usuarios SET senha = $1, must_change_password = TRUE WHERE LOWER(email) = $2',
+                    [estadoOriginalAdmin.senha, testAdminEmail]
+                );
+            }
             await pool.end();
         }
     });
@@ -111,7 +162,7 @@ describe('Suíte de Testes Automatizados - sgStock MoRENet / MCTD', () => {
                 .put('/api/perfil/senha')
                 .set('Authorization', `Bearer ${tokenTecnico}`)
                 .send({
-                    senhaAtual: 'password123',
+                    senhaAtual: senhaTecnicoAtual,
                     novaSenha: 'novaSenhaForte456'
                 });
 
@@ -124,7 +175,7 @@ describe('Suíte de Testes Automatizados - sgStock MoRENet / MCTD', () => {
                 .set('Authorization', `Bearer ${tokenTecnico}`)
                 .send({
                     senhaAtual: 'novaSenhaForte456',
-                    novaSenha: 'password123'
+                    novaSenha: senhaTecnicoAtual
                 });
         });
     });
@@ -253,7 +304,7 @@ describe('Suíte de Testes Automatizados - sgStock MoRENet / MCTD', () => {
                     equipamentoNome: `Huawei CloudEngine S5735-L (${testPartNumber})`,
                     quantidade: 2,
                     serials: [serial1, serial2],
-                    instituicao: 'MoRENet Nampula PoP',
+                    instituicao: instituicaoTeste.nome,
                     faturaNumero: `FAT-${testTimestamp}`,
                     fornecedorNome: 'Huawei Technologies Moçambique',
                     custoUnitario: 85000.00,
@@ -273,7 +324,7 @@ describe('Suíte de Testes Automatizados - sgStock MoRENet / MCTD', () => {
             expect(res.body.error).toMatch(/associadas/i);
         });
 
-        test('Técnico de Nampula deve ver apenas o stock da sua instituição', async () => {
+        test('Técnico deve ver apenas o stock da sua instituição associada', async () => {
             const res = await request(app)
                 .get('/api/stock')
                 .set('Authorization', `Bearer ${tokenTecnico}`);
@@ -283,7 +334,7 @@ describe('Suíte de Testes Automatizados - sgStock MoRENet / MCTD', () => {
 
             // Todos os registos visíveis para o técnico devem pertencer à sua instituição
             res.body.forEach(item => {
-                expect(item.instituicao.toLowerCase()).toBe('morenet nampula pop');
+                expect(item.instituicao.toLowerCase()).toBe(instituicaoTeste.nome.toLowerCase());
             });
         });
 
@@ -293,7 +344,7 @@ describe('Suíte de Testes Automatizados - sgStock MoRENet / MCTD', () => {
                 .set('Authorization', `Bearer ${tokenAdmin}`)
                 .send({
                     equipamentoId: testEquipamentoId,
-                    origem: 'MCTD Sede', // Origem errada (os seriais estão no Nampula PoP)
+                    origem: 'MCTD Sede', // Origem errada (os seriais estão na MoRENet NOC)
                     destino: 'Universidade Lúrio - FENG',
                     serials: [serial1]
                 });
@@ -308,7 +359,7 @@ describe('Suíte de Testes Automatizados - sgStock MoRENet / MCTD', () => {
                 .set('Authorization', `Bearer ${tokenAdmin}`)
                 .send({
                     equipamentoId: testEquipamentoId,
-                    origem: 'MoRENet Nampula PoP',
+                    origem: instituicaoTeste.nome,
                     destino: 'Universidade Lúrio - FENG',
                     serials: [serial1],
                     responsavelTransporte: 'Eng. Amisse',

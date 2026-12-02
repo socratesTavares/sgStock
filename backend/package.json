@@ -7,6 +7,7 @@
     "start": "node server.js",
     "test": "jest --runInBand --detectOpenHandles --forceExit",
     "migrate": "node migrations/run_migration.js",
+    "bootstrap:admin": "node scripts/bootstrap_admin.js",
     "prod": "pm2 start ecosystem.config.js --env production",
     "prod:reload": "pm2 reload ecosystem.config.js",
     "prod:stop": "pm2 stop ecosystem.config.js",

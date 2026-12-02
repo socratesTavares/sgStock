@@ -1,9 +1,9 @@
-const CACHE_NAME = 'sgstock-shell-v20';
+const CACHE_NAME = 'sgstock-shell-v21';
 const APP_SHELL = [
     '/home',
     '/login',
     '/style.css?v=10',
-    '/script.js?v=17',
+    '/script.js?v=18',
     '/auth.js',
     '/login.js',
     '/qrcode.js',

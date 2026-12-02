@@ -147,16 +147,5 @@ stock_por_serial AS (
 )
 SELECT * FROM stock_por_serial WHERE total > 0;
 
--- =============================================================================
--- SEED INICIAL DE ADMINISTRADOR (Opcional - Caso a tabela esteja vazia)
--- Palavra-passe padrão de bootstrap: admin123 (Hash Bcrypt cost 10)
--- =============================================================================
-INSERT INTO public.usuarios (id, nome, email, senha, perfil)
-VALUES (
-    'admin-inicial',
-    'Administrador Geral',
-    'admin@sgstock.com',
-    '$2b$10$jeE6N8J1jqNknVf18XW6S.9K.JQyqhTM67iqLSWXpIzcio/NviM3m',
-    'administrador'
-)
-ON CONFLICT (email) DO NOTHING;
+-- Crie o administrador após aplicar o schema e as migrações:
+-- Defina ADMIN_INITIAL_PASSWORD no backend/.env e execute `npm run bootstrap:admin`.

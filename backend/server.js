@@ -11,6 +11,7 @@ const jwt = require('jsonwebtoken');
 const multer = require('multer');
 const { randomUUID } = require('crypto');
 const { gerarSvgQRCode } = require('../frontend/qrcode');
+const { identificarInstituicaoEmail } = require('./services/emailInstitutionPolicy');
 
 // Serviços modulares
 const { registrarAuditoria, listarAuditoria } = require('./services/auditService');
@@ -172,6 +173,15 @@ function verificarToken(req, res, next) {
         if (err) {
             return res.status(401).json({ error: 'Token inválido ou expirado.' });
         }
+        const alteracaoDeSenhaPermitida =
+            req.method === 'PUT' &&
+            ['/api/perfil/password', '/api/perfil/senha'].includes(req.path);
+        if (usuario.must_change_password && !alteracaoDeSenhaPermitida) {
+            return res.status(403).json({
+                error: 'Altere a palavra-passe inicial antes de utilizar o sistema.',
+                code: 'PASSWORD_CHANGE_REQUIRED'
+            });
+        }
         if (usuario.perfil !== 'administrador' &&
             (typeof usuario.instituicao_nome !== 'string' || !usuario.instituicao_nome.trim())) {
             return res.status(403).json({ error: 'Utilizador sem instituição associada. Contacte um Administrador.' });
@@ -243,40 +253,28 @@ function criarId(prefixo) {
     return `${prefixo}-${randomUUID()}`;
 }
 
-// ==========================================
-// SEED INICIAL: ADMINISTRADOR
-// ==========================================
-async function criarAdminInicial() {
-    try {
-        const res = await pool.query("SELECT COUNT(*) FROM usuarios");
-        if (parseInt(res.rows[0].count, 10) === 0) {
-            const senhaInicial = process.env.ADMIN_INITIAL_PASSWORD || 'admin123';
-            const senhaHash = await bcrypt.hash(senhaInicial, 10);
-            await pool.query(
-                `INSERT INTO usuarios (id, nome, email, senha, perfil, instituicao_nome) 
-                 VALUES ($1, $2, $3, $4, $5, $6)`,
-                ['admin-inicial', 'Administrador Geral', 'admin@sgstock.com', senhaHash, 'administrador', 'MCTD Sede']
-            );
-            console.log('--------------------------------------------------');
-            console.log('✅ Utilizador Administrador criado automaticamente!');
-            console.log('   Email: admin@sgstock.com');
-            console.log('   Instituição: MCTD Sede');
-            console.log('--------------------------------------------------');
-        }
-    } catch (err) {
-        console.error('Erro ao criar admin inicial:', err);
-    }
+async function obterInstituicoesAtivas() {
+    const resultado = await pool.query(
+        'SELECT id, nome, sigla FROM public.instituicoes WHERE COALESCE(ativo, TRUE) = TRUE'
+    );
+    return resultado.rows;
 }
-criarAdminInicial();
+
+async function resolverInstituicaoEmail(email) {
+    return identificarInstituicaoEmail(email, await obterInstituicoesAtivas());
+}
 
 // ==========================================
 // ENDPOINTS: AUTENTICAÇÃO, UTILIZADORES & PERFIL
 // ==========================================
 
 async function processarRegistoUtilizador(req, res) {
-    const { nome, email, senha, perfil, instituicaoId, instituicaoNome, authProvider, externalId } = req.body;
+    const { nome, email, senha, perfil, instituicaoId, instituicaoNome, authProvider, externalId } = req.body || {};
 
-    if (!nome || !email || !senha || !perfil) {
+    if (typeof nome !== 'string' || !nome.trim() ||
+        typeof email !== 'string' || !email.trim() ||
+        typeof senha !== 'string' || !senha ||
+        typeof perfil !== 'string' || !perfil) {
         return res.status(400).json({ error: 'Todos os campos são obrigatórios (nome, email, senha, perfil).' });
     }
 
@@ -286,8 +284,8 @@ async function processarRegistoUtilizador(req, res) {
         return res.status(400).json({ error: 'Formato de email inválido.' });
     }
 
-    if (senha.length < 6) {
-        return res.status(400).json({ error: 'A palavra-passe deve conter pelo menos 6 caracteres.' });
+    if (typeof senha !== 'string' || senha.length < 8) {
+        return res.status(400).json({ error: 'A palavra-passe deve conter pelo menos 8 caracteres.' });
     }
 
     if (!['administrador', 'tecnico'].includes(perfil)) {
@@ -295,25 +293,51 @@ async function processarRegistoUtilizador(req, res) {
     }
 
     try {
+        const associacaoEmail = await resolverInstituicaoEmail(emailFormatado);
+        if (!associacaoEmail.autorizado) {
+            return res.status(403).json({
+                error: 'Use um e-mail @morenet.ac.mz ou um domínio .gov.mz associado à sigla/nome de uma instituição cadastrada.'
+            });
+        }
+        const instituicaoEmail = associacaoEmail.instituicao;
+        if (associacaoEmail.tipo === 'gov' && (
+            instituicaoId &&
+            String(instituicaoId) !== String(instituicaoEmail.id)
+        )) {
+            return res.status(400).json({
+                error: `O domínio deste e-mail está associado à instituição ${instituicaoEmail.sigla || instituicaoEmail.nome}.`
+            });
+        }
+        if (associacaoEmail.tipo === 'gov' && (
+            instituicaoNome &&
+            normalizarEmail(instituicaoNome) !== normalizarEmail(instituicaoEmail.nome)
+        )) {
+            return res.status(400).json({
+                error: `O domínio deste e-mail está associado à instituição ${instituicaoEmail.sigla || instituicaoEmail.nome}.`
+            });
+        }
+
         const existe = await pool.query('SELECT id FROM usuarios WHERE LOWER(email) = $1', [emailFormatado]);
         if (existe.rows.length > 0) {
             return res.status(400).json({ error: 'Este email já se encontra registado.' });
         }
 
-        const senhaHash = await bcrypt.hash(senha, 10);
+        const senhaHash = await bcrypt.hash(senha, 12);
         const novoId = 'user-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6);
 
         await pool.query(
-            `INSERT INTO usuarios (id, nome, email, senha, perfil, instituicao_id, instituicao_nome, auth_provider, external_id) 
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+            `INSERT INTO usuarios
+                (id, nome, email, senha, perfil, instituicao_id, instituicao_nome,
+                 auth_provider, external_id, must_change_password)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, TRUE)`,
             [
                 novoId, 
                 nome.trim(), 
                 emailFormatado, 
                 senhaHash, 
                 perfil, 
-                instituicaoId || null, 
-                instituicaoNome ? instituicaoNome.trim() : 'MCTD Sede',
+                instituicaoEmail.id,
+                instituicaoEmail.nome,
                 authProvider || 'local',
                 externalId || null
             ]
@@ -324,10 +348,13 @@ async function processarRegistoUtilizador(req, res) {
             acao: 'CRIAR_UTILIZADOR',
             entidade: 'usuarios',
             entidadeId: novoId,
-            dadosNovos: { nome, email: emailFormatado, perfil, instituicaoNome }
+            dadosNovos: { nome, email: emailFormatado, perfil, instituicaoNome: instituicaoEmail.nome }
         });
 
-        res.status(201).json({ message: 'Utilizador registado com sucesso!' });
+        res.status(201).json({
+            message: 'Utilizador registado. A troca da palavra-passe será exigida no primeiro acesso.',
+            mustChangePassword: true
+        });
     } catch (err) {
         console.error('Erro ao registar utilizador:', err);
         res.status(500).json({ error: 'Erro interno ao registar utilizador.' });
@@ -358,15 +385,25 @@ async function processarLogin(req, res) {
     try {
         const { email, senha } = req.body || {};
 
-        if (!email || !senha) {
+        if (typeof email !== 'string' || !email.trim() ||
+            typeof senha !== 'string' || !senha) {
             return res.status(400).json({ error: 'Por favor, forneça email e palavra-passe.' });
         }
 
+        const emailFormatado = normalizarEmail(email);
+        const associacaoEmail = await resolverInstituicaoEmail(emailFormatado);
+        if (!associacaoEmail.autorizado) {
+            return res.status(403).json({
+                error: 'Este domínio de e-mail não está autorizado ou não está associado a uma instituição cadastrada.'
+            });
+        }
+
         const result = await pool.query(
-            `SELECT id, nome, email, senha, perfil, instituicao_id, instituicao_nome 
+            `SELECT id, nome, email, senha, perfil, instituicao_id, instituicao_nome,
+                    COALESCE(must_change_password, FALSE) AS must_change_password
              FROM usuarios 
              WHERE LOWER(email) = $1 AND COALESCE(ativo, TRUE) = TRUE`,
-            [normalizarEmail(email)]
+            [emailFormatado]
         );
 
         if (result.rows.length === 0) {
@@ -374,6 +411,14 @@ async function processarLogin(req, res) {
         }
 
         const usuario = result.rows[0];
+        if (
+            String(usuario.instituicao_id || '') !== String(associacaoEmail.instituicao.id) ||
+            normalizarEmail(usuario.instituicao_nome) !== normalizarEmail(associacaoEmail.instituicao.nome)
+        ) {
+            return res.status(403).json({
+                error: 'A conta não está associada à instituição correspondente ao domínio do e-mail. Contacte um Administrador.'
+            });
+        }
 
         const senhaValida = await bcrypt.compare(senha, usuario.senha);
         if (!senhaValida) {
@@ -394,7 +439,8 @@ async function processarLogin(req, res) {
                 email: usuario.email, 
                 perfil: usuario.perfil,
                 instituicao_id: usuario.instituicao_id,
-                instituicao_nome: usuario.instituicao_nome
+                instituicao_nome: usuario.instituicao_nome,
+                must_change_password: usuario.must_change_password
             },
             JWT_SECRET,
             { expiresIn: '8h' }
@@ -421,7 +467,8 @@ async function processarLogin(req, res) {
                 email: usuario.email, 
                 perfil: usuario.perfil,
                 instituicao_id: usuario.instituicao_id,
-                instituicao_nome: usuario.instituicao_nome
+                instituicao_nome: usuario.instituicao_nome,
+                must_change_password: usuario.must_change_password
             }
         });
 
@@ -463,9 +510,16 @@ async function alterarPasswordPropria(req, res) {
             await client.query('ROLLBACK');
             return res.status(400).json({ error: 'A palavra-passe atual fornecida está incorreta.' });
         }
+        if (await bcrypt.compare(novaSenha, userRes.rows[0].senha)) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ error: 'A nova palavra-passe deve ser diferente da atual.' });
+        }
 
-        const novaHash = await bcrypt.hash(novaSenha, 10);
-        await client.query('UPDATE usuarios SET senha = $1 WHERE id = $2', [novaHash, usuarioId]);
+        const novaHash = await bcrypt.hash(novaSenha, 12);
+        await client.query(
+            'UPDATE usuarios SET senha = $1, must_change_password = FALSE WHERE id = $2',
+            [novaHash, usuarioId]
+        );
         await inserirLogAuditoria(client, req, {
             acao: 'ALTERAR_SENHA',
             entidade: 'usuarios',
@@ -480,7 +534,24 @@ async function alterarPasswordPropria(req, res) {
             entidadeId: usuarioId
         });
 
-        res.json({ message: 'Palavra-passe alterada com sucesso!' });
+        const tokenAtualizado = jwt.sign(
+            {
+                id: req.usuario.id,
+                nome: req.usuario.nome,
+                email: req.usuario.email,
+                perfil: req.usuario.perfil,
+                instituicao_id: req.usuario.instituicao_id,
+                instituicao_nome: req.usuario.instituicao_nome,
+                must_change_password: false
+            },
+            JWT_SECRET,
+            { expiresIn: '8h' }
+        );
+        res.json({
+            message: 'Palavra-passe alterada com sucesso!',
+            token: tokenAtualizado,
+            mustChangePassword: false
+        });
     } catch (err) {
         if (client) {
             try { await client.query('ROLLBACK'); } catch (rollbackError) {
@@ -517,8 +588,11 @@ app.put('/api/usuarios/:id/password', autenticarToken, verificarAdmin, async (re
             return res.status(404).json({ error: 'Utilizador não encontrado.' });
         }
 
-        const senhaHash = await bcrypt.hash(novaSenha, 10);
-        await client.query('UPDATE public.usuarios SET senha = $1 WHERE id = $2', [senhaHash, req.params.id]);
+        const senhaHash = await bcrypt.hash(novaSenha, 12);
+        await client.query(
+            'UPDATE public.usuarios SET senha = $1, must_change_password = TRUE WHERE id = $2',
+            [senhaHash, req.params.id]
+        );
         await inserirLogAuditoria(client, req, {
             acao: 'REPOR_SENHA',
             entidade: 'usuarios',

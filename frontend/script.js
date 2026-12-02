@@ -1973,6 +1973,10 @@ function configurarAcoesInterface() {
             if (target.dataset.openModal === 'modal-ocr') window.OCRManager.abrir();
             else abrirModal(target.dataset.openModal);
         } else if (target.dataset.closeModal) {
+            if (target.dataset.closeModal === 'modal-senha' &&
+                state.usuarioAtual?.must_change_password) {
+                return;
+            }
             fecharModal(target.dataset.closeModal);
         } else if (target.dataset.action === 'toggle-sidebar') {
             document.getElementById('sidebar')?.classList.toggle('active');
@@ -2441,6 +2445,15 @@ function configurarFormularios() {
                 return;
             }
 
+            if (data.token) localStorage.setItem('token', data.token);
+            if (state.usuarioAtual) {
+                state.usuarioAtual.must_change_password = false;
+                localStorage.setItem('usuario', JSON.stringify(state.usuarioAtual));
+            }
+            document.querySelectorAll('[data-close-modal="modal-senha"]').forEach(button => {
+                button.hidden = false;
+            });
+            document.getElementById('aviso-senha-inicial').hidden = true;
             mostrarNotificacao('Palavra-passe alterada com sucesso!', 'success');
             document.getElementById('form-alterar-senha').reset();
             fecharModal('modal-senha');
@@ -2526,7 +2539,7 @@ function configurarFormularios() {
 
             alerta.style.backgroundColor = '#dcfce7';
             alerta.style.color = '#166534';
-            alerta.textContent = 'Utilizador criado com sucesso!';
+            alerta.textContent = 'Utilizador criado. No primeiro acesso, deverá alterar a palavra-passe.';
             alerta.style.display = 'block';
 
             document.getElementById('form-novo-usuario').reset();
@@ -2634,6 +2647,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     configurarAcoesInterface();
     configurarFormularios();
     configurarOCR();
+
+    const usuarioAtual = state.usuarioAtual;
+    if (usuarioAtual?.must_change_password) {
+        document.querySelectorAll('[data-close-modal="modal-senha"]').forEach(button => {
+            button.hidden = true;
+        });
+        const aviso = document.getElementById('aviso-senha-inicial');
+        if (aviso) aviso.hidden = false;
+        abrirModal('modal-senha');
+    }
 
     await carregarDadosDaBD();
 
